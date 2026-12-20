@@ -23,16 +23,18 @@ impl TrinityCommand for Component {
             match topic {
                 "admin" | "!admin" => r#"available admin commands:
         - set-config #BASE_URL #TOKEN
+          BASE_URL is the space URL you open in the browser; TOKEN is an API token created in
+          the Dashboard's account settings (the account needs write access to the space).
         - remove-config"#
                     .into(),
-                "sb" | "!sb" => "send a memo with the !sb TITLE CONTENT. The content can be multiline markdown, include tags, etc.".into(),
+                "sb" | "!sb" => "send a memo with the !sb CONTENT. The content can be multiline markdown, include tags, etc.".into(),
                 _ => "i don't know this command!".into(),
             }
         } else {
             r#"Post memos to an instance of silverbullet.org from Matrix:
 
             1. First configure with `!admin silverbullet set-config`
-            2. Then send memos to your instance with `!sb TITLE CONTENT
+            2. Then send memos to your instance with `!sb CONTENT`
             3. ???
             4. Fun and profit!"#
                 .to_owned()
@@ -44,19 +46,16 @@ impl TrinityCommand for Component {
             return;
         };
 
-        let mut split = content.split_whitespace();
-        let Some(title) = split.next().filter(|title| !title.is_empty()) else {
-            return client.respond("missing title!");
-        };
-
-        let content = content.strip_prefix(title).unwrap().trim();
         if content.is_empty() {
             return client.respond("no content to post!");
         }
 
+        let random = wit_sys::rand_u64();
+        let page = format!("Inbox/{random}");
+
         let room = client.room();
 
-        let mut config = match wit_kv::get::<_, RoomConfig>(room) {
+        let config = match wit_kv::get::<_, RoomConfig>(room) {
             Ok(Some(config)) => config,
             Ok(None) => return client.respond("missing room configuration"),
             Err(err) => {
@@ -65,19 +64,20 @@ impl TrinityCommand for Component {
             }
         };
 
-        if !config.base_url.ends_with("/") {
-            config.base_url.push('/');
-        }
+        // Files are written through the `/.fs/` API, but pages are browsed without it; accept
+        // configs that already include it.
+        let base = config.base_url.trim_end_matches('/');
+        let base = base.strip_suffix("/.fs").unwrap_or(base);
+        let file_url = format!("{base}/.fs/{page}.md");
+        let page_url = format!("{base}/{page}");
 
-        let random = wit_sys::rand_u64();
-        let url = format!("Inbox/{title}_{random}.md");
-        log::trace!("about to send note to {url}");
-        config.base_url.push_str(&url);
+        log::trace!("about to send note to {file_url}");
 
-        client.respond(format!("posting content to: {}", config.base_url));
-
-        let Ok(resp) = wit_sync_request::Request::put(&config.base_url)
+        let Ok(resp) = wit_sync_request::Request::put(&file_url)
             .header("Authorization", &format!("Bearer {}", config.token))
+            .header("X-Sync-Mode", "true")
+            // Create-only: never overwrite an existing file (412 otherwise).
+            .header("If-None-Match", "*")
             .body(&content)
             .run()
         else {
@@ -89,9 +89,13 @@ impl TrinityCommand for Component {
                 "request failed with non-success status code:\n\t{:?}",
                 resp.body
             );
-            return client.respond("error when sending memo, see logs!".to_owned());
+            return client.respond(
+                "error when sending memo (auth, permissions or the file already exists), see logs!"
+                    .to_owned(),
+            );
         }
 
+        client.respond(format!("posted: {page_url}"));
         client.react_with_ok();
     }
 
