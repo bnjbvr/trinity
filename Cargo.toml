@@ -15,7 +15,7 @@ path = "src/bin/main.rs"
 anyhow = "1.0.104"
 dotenvy = "0.15.7"
 futures = "0.3.34"
-matrix-sdk = "0.19.1"
+matrix-sdk = { version = "0.21.0", features = ["bundled-sqlite"] }
 notify = "8.2.0"
 rand = "0.10.3"
 redb = "4.4.0"
