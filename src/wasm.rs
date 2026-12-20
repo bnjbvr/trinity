@@ -115,51 +115,57 @@ impl WasmModules {
             }
 
             // Compile and re-init all the modules in parallel.
-            let batch: Vec<_> = path_and_names
-                .into_par_iter()
-                .map(|(module_path, name)| -> anyhow::Result<Module> {
-                    let span = tracing::debug_span!("compiling module", name = %name, );
-                    let _scope = span.enter();
+            //
+            // With a single module, rayon runs the closure inline on the calling thread, which may
+            // be inside the tokio runtime; reqwest's blocking client panics when created there, so
+            // tell tokio we're about to block.
+            let batch: Vec<_> = tokio::task::block_in_place(|| {
+                path_and_names
+                    .into_par_iter()
+                    .map(|(module_path, name)| -> anyhow::Result<Module> {
+                        let span = tracing::debug_span!("compiling module", name = %name, );
+                        let _scope = span.enter();
 
-                    tracing::debug!(
-                        path = module_path.to_str().unwrap_or("<invalid path>"),
-                        "initializing: creating APIs"
-                    );
-                    let module_state = ModuleState {
-                        apis: Apis::new(name.clone(), db.clone())?,
-                    };
+                        tracing::debug!(
+                            path = module_path.to_str().unwrap_or("<invalid path>"),
+                            "initializing: creating APIs"
+                        );
+                        let module_state = ModuleState {
+                            apis: Apis::new(name.clone(), db.clone())?,
+                        };
 
-                    let mut store = wasmtime::Store::new(&engine, module_state);
-                    let mut linker = wasmtime::component::Linker::new(&engine);
+                        let mut store = wasmtime::Store::new(&engine, module_state);
+                        let mut linker = wasmtime::component::Linker::new(&engine);
 
-                    apis::Apis::link(&mut linker)?;
+                        apis::Apis::link(&mut linker)?;
 
-                    tracing::debug!("compiling");
-                    let component =
-                        wasmtime::component::Component::from_file(&engine, &module_path)?;
+                        tracing::debug!("compiling");
+                        let component =
+                            wasmtime::component::Component::from_file(&engine, &module_path)?;
 
-                    tracing::debug!("instantiating");
-                    let instance =
-                        module::TrinityModule::instantiate(&mut store, &component, &linker)?;
+                        tracing::debug!("instantiating");
+                        let instance =
+                            module::TrinityModule::instantiate(&mut store, &component, &linker)?;
 
-                    // Convert the module config to Vec of tuples to satisfy wasm interface types.
-                    let init_config: Option<Vec<(String, String)>> = modules_config
-                        .get(&name)
-                        .map(|mc| Vec::from_iter(mc.clone()));
+                        // Convert the module config to Vec of tuples to satisfy wasm interface types.
+                        let init_config: Option<Vec<(String, String)>> = modules_config
+                            .get(&name)
+                            .map(|mc| Vec::from_iter(mc.clone()));
 
-                    tracing::debug!("calling module's init() function");
-                    instance
-                        .trinity_module_messaging()
-                        .call_init(&mut store, init_config.as_deref())?;
+                        tracing::debug!("calling module's init() function");
+                        instance
+                            .trinity_module_messaging()
+                            .call_init(&mut store, init_config.as_deref())?;
 
-                    tracing::debug!("great success!");
-                    Ok(Module {
-                        name,
-                        instance,
-                        store,
+                        tracing::debug!("great success!");
+                        Ok(Module {
+                            name,
+                            instance,
+                            store,
+                        })
                     })
-                })
-                .collect::<Result<Vec<_>, _>>()?;
+                    .collect::<Result<Vec<_>, _>>()
+            })?;
 
             compiled_modules.extend(batch);
         }
